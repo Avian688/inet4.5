@@ -917,7 +917,8 @@ uint32_t TcpSackRexmitQueue::checkRexmitQueueForSackedOrRexmittedSegments(uint32
     //    i++;
     auto iter = rexmitMap.upper_bound(fromSeqNum);
     while (iter != rexmitMap.end() && (iter->second.sacked || iter->second.rexmitted)) {
-        bytes += (iter->second.endSeqNum - iter->second.beginSeqNum);
+        bytes += iter->second.endSeqNum - fromSeqNum;
+        fromSeqNum = iter->second.endSeqNum;
         iter++;
     }
 

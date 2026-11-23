@@ -349,6 +349,8 @@ void TcpConnection::sendDataDuringLossRecoveryPhase(uint32_t congestionWindow)
         }
 
         uint32_t sentBytes = sendSegmentDuringLossRecoveryPhase(seqNum);
+        if (sentBytes == 0)
+            break;
         // RFC 3517 page 8: "(C.4) The estimate of the amount of data outstanding in the
         // network must be updated by incrementing pipe by the number of
         // octets transmitted in (C.1)."
@@ -360,7 +362,8 @@ uint32_t TcpConnection::sendSegmentDuringLossRecoveryPhase(uint32_t seqNum)
 {
     //ASSERT(state->sack_enabled && state->lossRecovery);
 
-    // start sending from seqNum
+    const uint32_t previousSndNxt = state->snd_nxt;
+    const uint32_t previousSndMax = state->snd_max;
     state->snd_nxt = seqNum;
 
     uint32_t old_highRxt = rexmitQueue->getHighestRexmittedSeqNum();
@@ -369,17 +372,20 @@ uint32_t TcpConnection::sendSegmentDuringLossRecoveryPhase(uint32_t seqNum)
     // no need to check nagle - sending mss bytes
     uint32_t sentBytes = sendSegment(state->snd_mss);
 
-    uint32_t sentSeqNum = seqNum + sentBytes;
-
-    if (state->send_fin && sentSeqNum == state->snd_fin_seq)
-        sentSeqNum = sentSeqNum + 1;
-
-    ASSERT(seqLE(state->snd_nxt, sentSeqNum));
+    const uint32_t sentSeqNum = state->snd_nxt;
+    const bool sentFin = state->send_fin && !state->fin_ack_rcvd &&
+            sentSeqNum == state->snd_fin_seq + 1 && sentSeqNum != seqNum;
+    if (sentBytes == 0 && !sentFin) {
+        state->snd_nxt = previousSndNxt;
+        return 0;
+    }
+    // sendSegment may skip over SACKed bytes before transmitting.
+    const uint32_t firstSentSeq = sentSeqNum - sentBytes - (sentFin ? 1 : 0);
 
     // RFC 3517 page 8: "(C.2) If any of the data octets sent in (C.1) are below HighData,
     // HighRxt MUST be set to the highest sequence number of the
     // retransmitted segment."
-    if (seqLess(seqNum, state->snd_max)) { // HighData = snd_max
+    if (seqLess(firstSentSeq, previousSndMax)) { // HighData = snd_max before the send
         state->highRxt = rexmitQueue->getHighestRexmittedSeqNum();
     }
 
@@ -421,7 +427,7 @@ uint32_t TcpConnection::sendSegmentDuringLossRecoveryPhase(uint32_t seqNum)
         tcpAlgorithm->restartRexmitTimer();
     }
     else // don't measure RTT for retransmitted packets
-        tcpAlgorithm->dataSent(seqNum); // seqNum = old_snd_nxt
+        tcpAlgorithm->dataSent(firstSentSeq);
 
     return sentBytes;
 }
