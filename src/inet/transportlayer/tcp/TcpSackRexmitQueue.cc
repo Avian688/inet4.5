@@ -212,11 +212,17 @@ std::list<uint32_t> TcpSackRexmitQueue::getDiscardList(uint32_t seqNum) //TODO M
 
 void TcpSackRexmitQueue::enqueueSentData(uint32_t fromSeqNum, uint32_t toSeqNum)
 {
+    enqueueSentData(fromSeqNum, toSeqNum, 0);
+}
+
+void TcpSackRexmitQueue::enqueueSentData(uint32_t fromSeqNum, uint32_t toSeqNum, uint32_t timestamp)
+{
     if (!m_updatedSackEnabled) {
         ASSERT(seqLE(begin, fromSeqNum) && seqLE(fromSeqNum, end));
 
         bool found = false;
         Region region;
+        region.recordRttTimestamp(timestamp);
 
         EV_INFO << "rexmitQ: " << str() << " enqueueSentData [" << fromSeqNum << ".." << toSeqNum << ")\n";
         ASSERT(seqLess(fromSeqNum, toSeqNum));
@@ -250,6 +256,7 @@ void TcpSackRexmitQueue::enqueueSentData(uint32_t fromSeqNum, uint32_t toSeqNum)
             while (i != rexmitQueue.end() && seqLE(i->endSeqNum, toSeqNum)) {
                 i->rexmitted = true;
                 i->everRetransmitted = true;
+                i->recordRttTimestamp(timestamp);
                 fromSeqNum = i->endSeqNum;
                 found = true;
                 i++;
@@ -265,6 +272,8 @@ void TcpSackRexmitQueue::enqueueSentData(uint32_t fromSeqNum, uint32_t toSeqNum)
                 region.rexmitted = beforeEnd;
                 region.everRetransmitted = beforeEnd;
                 region.lost = false;
+                region.rttTimestamp = beforeEnd ? i->rttTimestamp : 0;
+                region.recordRttTimestamp(timestamp);
                 rexmitQueue.insert(i, region);
                 found = true;
                 fromSeqNum = toSeqNum;
@@ -303,6 +312,7 @@ void TcpSackRexmitQueue::enqueueSentData(uint32_t fromSeqNum, uint32_t toSeqNum)
     const uint32_t originalToSeqNum = toSeqNum;
     bool found = false;
     Region region;
+    region.recordRttTimestamp(timestamp);
     region. m_delivered = 0;
     region. m_firstSentTime = 0;
     region.m_lastSentTime = 0;
@@ -391,6 +401,7 @@ void TcpSackRexmitQueue::enqueueSentData(uint32_t fromSeqNum, uint32_t toSeqNum)
             //std::cout << "\n MARKING AS RETRANSMITTED AT SIMTIME: " << simTime() << " SeqNo: " << iter->second.endSeqNum << endl;
             iter->second.rexmitted = true;
             iter->second.everRetransmitted = true;
+            iter->second.recordRttTimestamp(timestamp);
             EV_INFO << "rexmitQ: " << " Retransmitting [" << fromSeqNum << ".." << toSeqNum << ")\n";
             //iter->second.lost = false;
             fromSeqNum = iter->second.endSeqNum;
@@ -409,6 +420,8 @@ void TcpSackRexmitQueue::enqueueSentData(uint32_t fromSeqNum, uint32_t toSeqNum)
             region.sacked = beforeEnd ? iter->second.sacked : false; //splitting so must have same sack as previous block
             region.rexmitted = beforeEnd;
             region.everRetransmitted = beforeEnd;
+            region.rttTimestamp = beforeEnd ? iter->second.rttTimestamp : 0;
+            region.recordRttTimestamp(timestamp);
 
 //            if(region.rexmitted == true){
 //                region.lost = false;
@@ -442,6 +455,45 @@ void TcpSackRexmitQueue::enqueueSentData(uint32_t fromSeqNum, uint32_t toSeqNum)
 
     begin = rexmitMap.begin()->second.beginSeqNum;
     end = rexmitMap.rbegin()->second.endSeqNum;
+}
+
+bool TcpSackRexmitQueue::matchesPayloadRttTimestamp(uint32_t fromSeqNum, uint32_t toSeqNum, uint32_t timestamp) const
+{
+    if (timestamp == 0 || !seqLess(fromSeqNum, toSeqNum))
+        return false;
+
+    const auto matches = [timestamp](const Region& region) {
+        return !region.sacked && region.m_deliveredTime != SIMTIME_MAX &&
+                region.rttTimestamp == timestamp && !region.rttTimestampAmbiguous;
+    };
+    if (!m_updatedSackEnabled) {
+        for (const auto& region : rexmitQueue) {
+            if (!seqLess(region.beginSeqNum, toSeqNum))
+                break;
+            if (seqLess(fromSeqNum, region.endSeqNum) && matches(region))
+                return true;
+        }
+        return false;
+    }
+
+    // Region keys are exclusive end sequence numbers. The numeric ordering
+    // of the map wraps at zero, while the acknowledged range uses TCP order.
+    auto region = rexmitMap.upper_bound(fromSeqNum);
+    const auto first = region == rexmitMap.end() ? rexmitMap.begin() : region;
+    if (first == rexmitMap.end())
+        return false;
+    region = first;
+    do {
+        const auto& item = region->second;
+        if (seqLess(fromSeqNum, item.beginSeqNum) || !seqLess(fromSeqNum, item.endSeqNum))
+            return false;
+        if (matches(item))
+            return true;
+        fromSeqNum = item.endSeqNum;
+        if (++region == rexmitMap.end())
+            region = rexmitMap.begin();
+    } while (region != first && seqLess(fromSeqNum, toSeqNum));
+    return false;
 }
 
 bool TcpSackRexmitQueue::checkQueue() const

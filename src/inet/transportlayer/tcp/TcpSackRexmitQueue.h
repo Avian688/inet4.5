@@ -33,6 +33,15 @@ class INET_API TcpSackRexmitQueue
         int numOfDiscontiguousSacks = 0;
         bool lost = false;
 
+        uint32_t rttTimestamp = 0; // TSval of the latest payload transmission
+        bool rttTimestampAmbiguous = false; // overlapping attempts in the same timestamp tick
+
+        void recordRttTimestamp(uint32_t timestamp)
+        {
+            rttTimestampAmbiguous = timestamp != 0 && timestamp == rttTimestamp;
+            rttTimestamp = timestamp;
+        }
+
         uint32_t m_delivered = 0;
         simtime_t m_firstSentTime = SIMTIME_ZERO;
         simtime_t m_lastSentTime = SIMTIME_ZERO;
@@ -139,6 +148,12 @@ class INET_API TcpSackRexmitQueue
      * Inserts sent data to the rexmit queue.
      */
     virtual void enqueueSentData(uint32_t fromSeqNum, uint32_t toSeqNum);
+
+    /** Record the timestamp carried by this transmission, if available. */
+    void enqueueSentData(uint32_t fromSeqNum, uint32_t toSeqNum, uint32_t timestamp);
+
+    /** Match a current, unambiguous timestamp within newly cumulatively ACKed payload. */
+    bool matchesPayloadRttTimestamp(uint32_t fromSeqNum, uint32_t toSeqNum, uint32_t timestamp) const;
 
     /**
      * Called when data sender received selective acknowledgments.
