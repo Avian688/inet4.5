@@ -220,7 +220,9 @@ class INET_API TcpSackRexmitQueue
      */
     virtual void checkSackBlock(uint32_t seqNum, uint32_t& length, bool& sacked, bool& rexmitted);// const;
 
-    virtual void checkSackBlockLost(uint32_t seqNum, uint32_t& length, bool& sacked, bool& rexmitted, bool&lost);// const;
+    /** Looks up the region containing seqNum. Returns false if no region covers it.
+     * On success length is the distance from seqNum to the region's end. */
+    virtual bool checkSackBlockLost(uint32_t seqNum, uint32_t& length, bool& sacked, bool& rexmitted, bool& lost);
 
     virtual std::map<uint32_t, Region>::iterator searchSackBlock(uint32_t seqNum);// const;
 

@@ -1385,25 +1385,37 @@ void TcpSackRexmitQueue::checkSackBlock(uint32_t fromSeqNum, uint32_t& length, b
     rexmitted = iter->second.rexmitted;
 }
 
-void TcpSackRexmitQueue::checkSackBlockLost(uint32_t fromSeqNum, uint32_t& length, bool& sacked, bool& rexmitted, bool&lost) //const
+bool TcpSackRexmitQueue::checkSackBlockLost(uint32_t fromSeqNum, uint32_t& length, bool& sacked, bool& rexmitted, bool& lost)
 {
-    if (!m_updatedSackEnabled) {
-        checkSackBlock(fromSeqNum, length, sacked, rexmitted);
-        lost = checkIsLost(fromSeqNum, getHighestSackedSeqNum());
-        return;
+    const Region *region = nullptr;
+    if (m_updatedSackEnabled) {
+        // The map keys are exclusive ends in unsigned order. A region that
+        // crosses sequence zero can have an end numerically below the cursor.
+        auto iter = rexmitMap.upper_bound(fromSeqNum);
+        if (iter == rexmitMap.end())
+            iter = rexmitMap.begin();
+        if (iter != rexmitMap.end())
+            region = &iter->second;
+    }
+    else {
+        auto iter = rexmitQueue.begin();
+        while (iter != rexmitQueue.end() && seqLE(iter->endSeqNum, fromSeqNum))
+            ++iter;
+        if (iter != rexmitQueue.end())
+            region = &*iter;
     }
 
-    //ASSERT(seqLE(begin, fromSeqNum) && seqLess(fromSeqNum, end));
-    auto iter = rexmitMap.find(fromSeqNum + length);
-    if (iter == rexmitMap.end())
-        iter = rexmitMap.upper_bound(fromSeqNum);
+    if (region == nullptr || !seqLE(region->beginSeqNum, fromSeqNum) || !seqLess(fromSeqNum, region->endSeqNum)) {
+        length = 0;
+        sacked = rexmitted = lost = false;
+        return false;
+    }
 
-    ASSERT(iter != rexmitMap.end());
-
-    length = (iter->second.endSeqNum - iter->second.beginSeqNum);
-    sacked = iter->second.sacked;
-    rexmitted = iter->second.rexmitted;
-    lost = iter->second.lost;
+    length = region->endSeqNum - fromSeqNum;
+    sacked = region->sacked;
+    rexmitted = region->rexmitted;
+    lost = m_updatedSackEnabled ? region->lost : checkIsLost(fromSeqNum, getHighestSackedSeqNum());
+    return true;
 }
 
 std::map<uint32_t, TcpSackRexmitQueue::Region>::iterator TcpSackRexmitQueue::searchSackBlock(uint32_t fromSeqNum) //const
